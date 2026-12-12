@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.npm-cache/
+.tmp/
+*.log
+
+# 本地书库数据（含个人阅读进度与批注）
+data/library.json
+data/library.json.broken-*
