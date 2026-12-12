@@ -45,6 +45,14 @@
         <button class="icon-btn" title="适应整页" @click="reader.setFit('page')">
           <Icon name="fitPage" :size="16" />
         </button>
+        <button
+          class="icon-btn"
+          :class="{ active: library.settings.spread }"
+          title="双页对开 (D)"
+          @click="toggleSpread"
+        >
+          <Icon name="spread" :size="16" />
+        </button>
       </div>
 
       <div class="divider" />
@@ -139,7 +147,7 @@
 
     <div class="reader-status">
       <span><span class="status-dot" />{{ doc?.group || "PDF" }}</span>
-      <span>第 {{ reader.page }} / {{ reader.pageCount }} 页</span>
+      <span>第 {{ pageLabel }} / {{ reader.pageCount }} 页</span>
       <span>{{ Math.round(reader.progressRatio * 100) }}% 位置</span>
       <span>{{ reader.annotations.length }} 条批注</span>
       <div class="right">
@@ -177,6 +185,9 @@ let view: PdfView | null = null
 let railDragging = false
 
 const doc = computed(() => reader.doc)
+const pageLabel = computed(() =>
+  reader.pageEnd && reader.pageEnd !== reader.page ? `${reader.page}-${reader.pageEnd}` : `${reader.page}`
+)
 const annotations = computed(() => reader.annotations)
 const editorAnn = computed(() =>
   creating.value ? annotations.value.find((a) => a.id === creating.value!.id) || null : null
@@ -215,10 +226,11 @@ async function initView() {
     gap: library.settings.pageGap,
     paper: library.settings.paper,
     zoom: 1,
+    spread: library.settings.spread,
     docKey: doc.value?.path || 'doc',
     callbacks: {
-      onPageChange: (page) => {
-        reader.setPage(page)
+      onPageChange: (page, second) => {
+        reader.setPage(page, second)
         pageInput.value = String(page)
       },
       onCreate: handleCreate,
@@ -249,10 +261,10 @@ async function initView() {
   view.setDrawStyle(reader.drawType, reader.drawColor)
   view.setPaper(library.settings.paper)
   const startPage = doc.value?.progress?.page || 1
-  view.jumpToPage(startPage)
   reader.pageCount = reader.pdf.numPages
   reader.setPage(startPage)
-  pageInput.value = String(startPage)
+  view.jumpToPage(startPage)
+  pageInput.value = String(reader.page)
 }
 
 function handleCreate(payload: CreateSelection) {
@@ -325,6 +337,10 @@ function endRailDrag() {
   window.removeEventListener('pointermove', onRailMove)
 }
 
+function toggleSpread() {
+  library.setSetting('spread', !library.settings.spread)
+}
+
 function setDraw(type: AnnotationType) {
   reader.setDrawStyle(type)
   reader.setMode('draw')
@@ -363,6 +379,10 @@ function onKey(e: KeyboardEvent) {
       break
     case '0':
       reader.setFit('width')
+      break
+    case 'd':
+    case 'D':
+      toggleSpread()
       break
     case 'h':
     case 'H':
@@ -424,6 +444,11 @@ watch(
 watch(
   () => library.settings.pageGap,
   (gap) => view?.setGap(gap)
+)
+
+watch(
+  () => library.settings.spread,
+  (on) => view?.setSpread(on)
 )
 
 watch(

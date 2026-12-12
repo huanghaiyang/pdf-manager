@@ -4,11 +4,13 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
+import crypto from 'node:crypto'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const DATA_DIR = path.join(ROOT, 'data')
 const LIB_PATH = path.join(DATA_DIR, 'library.json')
+const COVERS_DIR = path.join(DATA_DIR, 'covers')
 const DIST_DIR = path.join(ROOT, 'dist')
 const PORT = Number(process.env.PDF_MANAGER_PORT || 5180)
 const HOST = '127.0.0.1'
@@ -23,7 +25,8 @@ const DEFAULT_LIBRARY = {
     view: 'grid',
     sort: 'recent',
     fitMode: 'width',
-    pageGap: 16
+    pageGap: 16,
+    spread: false
   },
   updatedAt: 0
 }
@@ -159,6 +162,50 @@ function isAllowed(filePath) {
   })
 }
 
+/* ---------------- 封面缓存 ---------------- */
+
+/** 路径 + 大小 + 修改时间决定缓存键，文件一变就自动失效 */
+function coverKey(filePath, stat) {
+  return crypto
+    .createHash('sha1')
+    .update(`${normalize(filePath)}|${stat.size}|${Math.floor(stat.mtimeMs)}`)
+    .digest('hex')
+}
+
+const COVER_DATA_URL = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/
+
+async function pruneCovers() {
+  if (!state?.documents?.length) return
+  try {
+    const files = await fsp.readdir(COVERS_DIR)
+    const valid = new Set()
+    let missing = 0
+    for (const doc of state.documents) {
+      try {
+        const st = await fsp.stat(doc.path)
+        valid.add(`${coverKey(doc.path, st)}.jpg`)
+      } catch {
+        missing += 1
+      }
+    }
+    /* 有文件暂时不可达（移动硬盘未插等）时不做清理，避免误删 */
+    if (missing) return
+    let removed = 0
+    for (const name of files) {
+      if (name.endsWith('.tmp')) {
+        await fsp.unlink(path.join(COVERS_DIR, name)).catch(() => {})
+        continue
+      }
+      if (valid.has(name)) continue
+      await fsp.unlink(path.join(COVERS_DIR, name)).catch(() => {})
+      removed += 1
+    }
+    if (removed) console.log(`[cover] 已清理 ${removed} 个失效封面缓存`)
+  } catch {
+    /* 目录不存在时忽略 */
+  }
+}
+
 function pickFolder(initialDir) {
   return new Promise((resolve) => {
     const script = path.join(__dirname, 'scripts', 'pick-folder.ps1')
@@ -288,6 +335,79 @@ app.get('/api/pdf', async (req, res) => {
   fs.createReadStream(target).pipe(res)
 })
 
+/* 封面缓存：命中直接返回磁盘上的 JPEG，未命中由前端渲染后回传 */
+app.get('/api/cover', async (req, res) => {
+  const target = String(req.query.path || '')
+  if (!target) {
+    res.status(400).end()
+    return
+  }
+  if (!state) await loadLibrary()
+  if (!isAllowed(target)) {
+    res.status(403).end()
+    return
+  }
+  let stat
+  try {
+    stat = await fsp.stat(target)
+  } catch {
+    res.status(404).end()
+    return
+  }
+  const file = path.join(COVERS_DIR, `${coverKey(target, stat)}.jpg`)
+  try {
+    await fsp.access(file)
+  } catch {
+    res.status(404).end()
+    return
+  }
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+  res.setHeader('Content-Type', 'image/jpeg')
+  res.sendFile(file)
+})
+
+app.post('/api/cover', async (req, res) => {
+  const target = String(req.body?.path || '')
+  const data = String(req.body?.data || '')
+  if (!target) {
+    res.status(400).json({ error: '缺少路径' })
+    return
+  }
+  if (!state) await loadLibrary()
+  if (!isAllowed(target)) {
+    res.status(403).json({ error: '该文件不在已添加的文件夹内' })
+    return
+  }
+  const match = COVER_DATA_URL.exec(data)
+  if (!match) {
+    res.status(400).json({ error: '封面数据格式不正确' })
+    return
+  }
+  const buffer = Buffer.from(match[1], 'base64')
+  if (buffer.length < 256 || buffer.length > 3_000_000) {
+    res.status(413).json({ error: '封面体积超出范围' })
+    return
+  }
+  let stat
+  try {
+    stat = await fsp.stat(target)
+  } catch {
+    res.status(404).json({ error: '文件不存在' })
+    return
+  }
+  const file = path.join(COVERS_DIR, `${coverKey(target, stat)}.jpg`)
+  try {
+    await fsp.mkdir(COVERS_DIR, { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    await fsp.writeFile(tmp, buffer)
+    await fsp.rename(tmp, file)
+  } catch (err) {
+    res.status(500).json({ error: err.message || '封面写入失败' })
+    return
+  }
+  res.json({ ok: true, bytes: buffer.length })
+})
+
 app.post('/api/reveal', async (req, res) => {
   const target = String(req.body?.path || '')
   if (!target) {
@@ -317,4 +437,5 @@ await loadLibrary()
 app.listen(PORT, HOST, () => {
   console.log(`[pdf-manager] API 服务已启动  http://${HOST}:${PORT}`)
   console.log(`[pdf-manager] 书库数据文件      ${LIB_PATH}`)
+  setTimeout(pruneCovers, 4000)
 })

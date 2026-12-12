@@ -15,6 +15,7 @@ export const useReaderStore = defineStore('reader', {
     loading: false,
     error: '',
     page: 1,
+    pageEnd: 0,
     pageCount: 0,
     zoom: 1,
     mode: 'pan' as 'pan' | 'draw',
@@ -61,6 +62,7 @@ export const useReaderStore = defineStore('reader', {
       this.loading = true
       this.error = ''
       this.page = doc.progress?.page || 1
+      this.pageEnd = 0
       this.pageCount = doc.pageCount || 0
       this.selectedId = null
       this.searchResults = []
@@ -128,30 +130,35 @@ export const useReaderStore = defineStore('reader', {
       this.view = null
     },
 
-    setPage(page: number) {
+    setPage(page: number, end?: number) {
       const max = this.pageCount || 1
       const next = Math.max(1, Math.min(max, page))
       this.page = next
+      this.pageEnd = end && end > next && end <= max ? end : 0
       const doc = this.doc
       if (doc) {
         if (this.pageSaveTimer) window.clearTimeout(this.pageSaveTimer)
         this.pageSaveTimer = window.setTimeout(() => {
-          useLibraryStore().updateProgress(doc.id, this.page, this.pageCount)
+          useLibraryStore().updateProgress(doc.id, this.pageEnd || this.page, this.pageCount)
         }, 900)
       }
     },
 
     jumpTo(page: number, opts?: { flash?: { page: number; rects: any[] } }) {
+      this.setPage(page)
       if (!this.view) return
       this.view.jumpToPage(page)
-      this.setPage(page)
       if (opts?.flash) {
         window.setTimeout(() => this.view?.flash(opts.flash!.page, opts.flash!.rects), 220)
       }
     },
 
     goRelative(delta: number) {
-      this.jumpTo(this.page + delta)
+      const spread = useLibraryStore().settings.spread
+      const step = spread ? 2 : 1
+      let target = this.page + delta * step
+      if (spread && target > 1 && target % 2 === 1) target -= 1
+      this.jumpTo(Math.max(1, Math.min(this.pageCount || 1, target)))
     },
 
     setZoom(value: number) {
@@ -251,6 +258,7 @@ export const useReaderStore = defineStore('reader', {
       this.pdf = null
       this.docId = ''
       this.page = 1
+      this.pageEnd = 0
       this.pageCount = 0
       this.outline = []
       this.searchResults = []

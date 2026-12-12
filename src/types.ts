@@ -64,6 +64,8 @@ export interface Settings {
   sort: 'recent' | 'name' | 'added' | 'progress'
   fitMode: 'width' | 'page'
   pageGap: number
+  /** 双页对开 */
+  spread: boolean
 }
 
 export interface LibraryState {

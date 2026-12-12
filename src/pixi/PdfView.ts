@@ -29,9 +29,10 @@ export interface PdfViewOptions {
   gap: number
   paper: PaperMode
   zoom: number
+  spread: boolean
   docKey: string
   callbacks: {
-    onPageChange: (page: number) => void
+    onPageChange: (page: number, second?: number) => void
     onCreate: (payload: CreateSelection) => void
     onSelect: (id: string | null, screenRect?: ScreenRect) => void
     onZoom: (zoom: number) => void
@@ -62,6 +63,7 @@ interface PageSlot {
 
 const PAD_TOP = 18
 const MARGIN = 28
+const SPREAD_GAP = 14
 
 export class PdfView {
   private app!: Application
@@ -90,6 +92,8 @@ export class PdfView {
   private pdfH = 1
   private gap: number
   private paper: PaperMode
+  private spread: boolean
+  private maxRowH = 0
 
   private mode: 'pan' | 'draw' = 'pan'
   private drawType: AnnotationType = 'highlight'
@@ -118,6 +122,7 @@ export class PdfView {
     this.zoom = options.zoom || 1
     this.gap = options.gap
     this.paper = options.paper
+    this.spread = !!options.spread
   }
 
   async init() {
@@ -213,8 +218,10 @@ export class PdfView {
   }
 
   private measureBase() {
-    const available = Math.max(120, this.host.clientWidth - MARGIN * 2)
-    this.scaleBase = available / this.pdfW
+    const cells = this.spread ? 2 : 1
+    const gapX = this.spread ? SPREAD_GAP : 0
+    const available = Math.max(160, this.host.clientWidth - MARGIN * 2 - gapX)
+    this.scaleBase = available / (this.pdfW * cells)
     for (const slot of this.slots) {
       slot.baseW = slot.pageW * this.scaleBase
       slot.baseH = slot.pageH * this.scaleBase
@@ -223,6 +230,10 @@ export class PdfView {
   }
 
   private layout() {
+    if (this.spread) {
+      this.layoutSpread()
+      return
+    }
     let y = 0
     for (const slot of this.slots) {
       slot.x = (this.maxBaseW - slot.baseW) / 2
@@ -230,11 +241,44 @@ export class PdfView {
       y += slot.baseH + this.gap
     }
     this.contentH = Math.max(0, y - this.gap)
+    this.maxRowH = this.slots.reduce((m, s) => Math.max(m, s.baseH), 0)
     for (const slot of this.slots) {
       slot.paper.position.set(slot.x, slot.y)
       slot.ann.position.set(slot.x, slot.y)
       this.paintPaper(slot)
     }
+  }
+
+  /** 双页：第 1 页单独在右侧，其后 (2,3)(4,5)… 成对，末页落单按奇偶归位 */
+  private layoutSpread() {
+    const colW = this.maxBaseW
+    const gapX = SPREAD_GAP
+    let y = 0
+    this.maxRowH = 0
+    let i = 0
+    while (i < this.slots.length) {
+      const group =
+        i === 0 && this.slots.length > 1 ? [this.slots[0]] : this.slots.slice(i, i + 2)
+      i += group.length
+      const rowH = group.reduce((m, s) => Math.max(m, s.baseH), 0)
+      group.forEach((slot, idx) => {
+        let col: number
+        if (group.length === 2) col = idx
+        else col = slot.index % 2 === 1 ? 1 : 0
+        slot.x = col * (colW + gapX) + (colW - slot.baseW) / 2
+        slot.y = y
+        slot.paper.position.set(slot.x, slot.y)
+        slot.ann.position.set(slot.x, slot.y)
+        this.paintPaper(slot)
+      })
+      y += rowH + this.gap
+      this.maxRowH = Math.max(this.maxRowH, rowH)
+    }
+    this.contentH = Math.max(0, y - this.gap)
+  }
+
+  private get layoutW() {
+    return this.spread ? this.maxBaseW * 2 + SPREAD_GAP : this.maxBaseW
   }
 
   private paintPaper(slot: PageSlot) {
@@ -259,7 +303,7 @@ export class PdfView {
   private applyTransform() {
     this.screenW = this.host.clientWidth
     this.screenH = this.host.clientHeight
-    const contentW = this.maxBaseW * this.zoom
+    const contentW = this.layoutW * this.zoom
     const centerX = contentW <= this.screenW ? (this.screenW - contentW) / 2 : 0
     if (contentW <= this.screenW) this.panX = 0
     else this.panX = Math.max(this.screenW - contentW, Math.min(0, this.panX))
@@ -514,7 +558,10 @@ export class PdfView {
     const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? this.screenH : 1
     if (e.ctrlKey || e.metaKey) {
       const rect = this.app.canvas.getBoundingClientRect()
-      this.zoomAt(e.clientX - rect.left, e.clientY - rect.top, this.zoom * Math.exp(-e.deltaY * 0.0022))
+      this.setZoom(this.zoom * Math.exp(-e.deltaY * unit * 0.0022), {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top
+      })
       return
     }
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
@@ -539,7 +586,9 @@ export class PdfView {
 
   private pageAt(base: { x: number; y: number }) {
     for (const slot of this.slots) {
-      if (base.y >= slot.y && base.y <= slot.y + slot.baseH) return slot
+      if (base.y < slot.y || base.y > slot.y + slot.baseH) continue
+      if (!this.spread) return slot
+      if (base.x >= slot.x && base.x <= slot.x + slot.baseW) return slot
     }
     return null
   }
@@ -598,7 +647,7 @@ export class PdfView {
     if (this.dragMoved > 2) {
       this.targetScrollY = this.clampScroll(this.scrollY - dy)
       this.scrollY = this.clampScroll(this.scrollY - dy)
-      if (this.maxBaseW * this.zoom > this.screenW) this.panX += dx
+      if (this.layoutW * this.zoom > this.screenW) this.panX += dx
       this.applyTransform()
     }
   }
@@ -724,11 +773,13 @@ export class PdfView {
 
   private updateCurrentPage() {
     const centerBase = (this.scrollY + this.screenH / 2 - PAD_TOP) / this.zoom
-    let page = 1
-    for (const slot of this.slots) {
-      if (slot.y <= centerBase) page = slot.index
+    let slot = this.slots[0]
+    for (const s of this.slots) {
+      if (s.y <= centerBase) slot = s
       else break
     }
+    const row = slot ? this.rowStartSlot(slot) : null
+    const page = row ? row.index : 1
     if (page !== this.currentPage) {
       this.currentPage = page
       this.emitPage()
@@ -736,8 +787,24 @@ export class PdfView {
     this.options.callbacks.onScroll(this.maxScroll ? this.scrollY / this.maxScroll : 0)
   }
 
+  /** 双页模式下，右页归到同排的左页 */
+  private rowStartSlot(slot: PageSlot): PageSlot {
+    if (!this.spread || slot.index === 1) return slot
+    if (slot.index % 2 === 1) {
+      const left = this.slots[slot.index - 2]
+      if (left && Math.abs(left.y - slot.y) < 0.5) return left
+    }
+    return slot
+  }
+
   private emitPage() {
-    this.options.callbacks.onPageChange(this.currentPage)
+    let second: number | undefined
+    if (this.spread) {
+      const slot = this.slots[this.currentPage - 1]
+      const next = this.slots[this.currentPage]
+      if (slot && next && Math.abs(next.y - slot.y) < 0.5) second = next.index
+    }
+    this.options.callbacks.onPageChange(this.currentPage, second)
   }
 
   getCurrentPage() {
@@ -751,7 +818,7 @@ export class PdfView {
     this.scrollY = this.targetScrollY
     this.applyTransform()
     this.updateVisible(true)
-    this.currentPage = slot.index
+    this.currentPage = this.rowStartSlot(slot).index
     this.emitPage()
   }
 
@@ -767,7 +834,7 @@ export class PdfView {
     const baseX = (ax - this.world.x) / this.zoom
     const baseY = (ay - this.world.y) / this.zoom
     this.zoom = next
-    const contentW = this.maxBaseW * this.zoom
+    const contentW = this.layoutW * this.zoom
     const centerX = contentW <= this.screenW ? (this.screenW - contentW) / 2 : 0
     this.panX = ax - baseX * next - centerX
     this.scrollY = PAD_TOP - (ay - baseY * next)
@@ -785,16 +852,13 @@ export class PdfView {
   setFit(mode: 'width' | 'page') {
     const slot = this.slots[0]
     if (!slot) return
+    const rowH = this.spread ? this.maxRowH || slot.baseH : slot.baseH
     const target =
       mode === 'width'
         ? 1
-        : Math.min(1, (this.screenH - PAD_TOP * 2 - 8) / slot.baseH)
+        : Math.min(1, (this.screenH - PAD_TOP * 2 - 8) / rowH)
     this.setZoom(target)
-    if (mode === 'page') {
-      this.targetScrollY = 0
-      this.scrollY = 0
-      this.applyTransform()
-    }
+    if (mode === 'page') this.jumpToPage(this.currentPage)
   }
 
   setMode(mode: 'pan' | 'draw') {
@@ -835,6 +899,20 @@ export class PdfView {
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }
     ctx.restore()
+  }
+
+  setSpread(on: boolean) {
+    if (this.spread === on) return
+    const page = this.currentPage
+    this.spread = on
+    this.zoom = 1
+    this.panX = 0
+    this.measureBase()
+    this.layout()
+    for (const slot of this.slots) this.releaseSlot(slot)
+    this.updateVisible(true)
+    this.jumpToPage(page)
+    this.options.callbacks.onZoom(this.zoom)
   }
 
   setGap(gap: number) {

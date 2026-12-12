@@ -64,7 +64,7 @@ onMounted(() => {
         if (!entry.isIntersecting) continue
         observer?.disconnect()
         observer = null
-        loadThumb(props.doc.path)
+        loadThumb(props.doc.path, props.doc.mtime)
           .then((url) => {
             thumb.value = url
           })

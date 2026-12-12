@@ -44,7 +44,8 @@ export const useLibraryStore = defineStore('library', {
       view: 'grid' as 'grid' | 'list',
       sort: 'recent' as 'recent' | 'name' | 'added' | 'progress',
       fitMode: 'width' as 'width' | 'page',
-      pageGap: 16
+      pageGap: 16,
+      spread: false
     },
     filters: {
       activeSourceId: null,
@@ -206,7 +207,7 @@ export const useLibraryStore = defineStore('library', {
       source.lastScanAt = Date.now()
       source.name = scan.name || source.name
 
-      const existing = new Map(
+      const existing = new Map<string, PdfDoc>(
         this.documents.filter((d) => d.sourceId === source!.id).map((d) => [d.path.toLowerCase(), d])
       )
       const nextDocs: PdfDoc[] = []
