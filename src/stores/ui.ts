@@ -11,6 +11,8 @@ export const useUiStore = defineStore('ui', {
     toasts: [] as Toast[],
     addSourceOpen: false,
     sidebarCollapsed: false,
+    focusMode: false,
+    helpOpen: false,
     toastSeq: 0
   }),
   actions: {

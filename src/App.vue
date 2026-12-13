@@ -1,6 +1,6 @@
 <template>
-  <div class="app" :data-theme="library.settings.theme">
-    <header class="topbar">
+  <div class="app" :class="{ 'is-focus': ui.focusMode && !!reader.docId }" :data-theme="library.settings.theme">
+    <header v-if="!ui.focusMode" class="topbar">
       <div class="brand">
         <div class="brand-mark">墨</div>
         <div class="brand-text">
@@ -32,7 +32,7 @@
     </header>
 
     <div class="app-body">
-      <SourceSidebar v-show="!ui.sidebarCollapsed" />
+      <SourceSidebar v-show="!ui.sidebarCollapsed && !ui.focusMode" />
       <main class="main">
         <LibraryView v-if="!reader.docId" />
         <ReaderPane v-else />
@@ -40,12 +40,13 @@
     </div>
 
     <AddSourceDialog v-if="ui.addSourceOpen" />
+    <ShortcutHelp v-if="ui.helpOpen" @close="ui.helpOpen = false" />
     <ToastHost />
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, watchEffect } from 'vue'
+import { onBeforeUnmount, onMounted, watchEffect } from 'vue'
 import { useLibraryStore } from './stores/library'
 import { useReaderStore } from './stores/reader'
 import { useUiStore } from './stores/ui'
@@ -54,11 +55,30 @@ import SourceSidebar from './components/SourceSidebar.vue'
 import LibraryView from './components/LibraryView.vue'
 import ReaderPane from './components/ReaderPane.vue'
 import AddSourceDialog from './components/AddSourceDialog.vue'
+import ShortcutHelp from './components/ShortcutHelp.vue'
 import ToastHost from './components/ToastHost.vue'
 
 const library = useLibraryStore()
 const reader = useReaderStore()
 const ui = useUiStore()
+
+function isTyping(target: EventTarget | null) {
+  const el = target as HTMLElement | null
+  return !!el?.closest?.('input, textarea, select, [contenteditable="true"]')
+}
+
+function onGlobalKey(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return
+  if (e.key === '?') {
+    e.preventDefault()
+    ui.helpOpen = !ui.helpOpen
+    return
+  }
+  if (e.key === '/' && !reader.docId && !ui.focusMode) {
+    e.preventDefault()
+    document.querySelector<HTMLInputElement>('.topbar-search input')?.focus()
+  }
+}
 
 watchEffect(() => {
   document.documentElement.dataset.theme = library.settings.theme
@@ -66,8 +86,13 @@ watchEffect(() => {
 })
 
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKey)
   await library.init()
   if (library.error) ui.toast(library.error, 'error')
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
 })
 </script>
 

@@ -24,6 +24,10 @@ export interface Annotation extends Rect {
 export interface DocProgress {
   page: number
   percent: number
+  /** 页内滚动位置 0–1，用于精确还原 */
+  offset?: number
+  /** 上次阅读缩放 */
+  zoom?: number
   updatedAt: number
 }
 

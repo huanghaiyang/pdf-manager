@@ -270,12 +270,26 @@ export const useLibraryStore = defineStore('library', {
       this.scheduleSave()
     },
 
-    updateProgress(docId: string, page: number, pageCount: number) {
+    updateProgress(
+      docId: string,
+      page: number,
+      pageCount: number,
+      extra?: { offset?: number; zoom?: number }
+    ) {
       const doc = this.docById(docId)
       if (!doc) return
       doc.pageCount = pageCount || doc.pageCount
       const percent = pageCount ? Math.min(1, page / pageCount) : 0
-      doc.progress = { page, percent, updatedAt: Date.now() }
+      const prev = doc.progress
+      const offset = extra?.offset !== undefined ? extra.offset : prev?.offset
+      const zoom = extra?.zoom !== undefined ? extra.zoom : prev?.zoom
+      doc.progress = {
+        page,
+        percent,
+        updatedAt: Date.now(),
+        ...(offset !== undefined ? { offset } : {}),
+        ...(zoom !== undefined ? { zoom } : {})
+      }
       doc.lastOpenedAt = Date.now()
       this.scheduleSave()
     },

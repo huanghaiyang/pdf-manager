@@ -4,6 +4,9 @@
       <button class="panel-tab" :class="{ active: reader.panel === 'outline' }" @click="reader.panel = 'outline'">
         目录
       </button>
+      <button class="panel-tab" :class="{ active: reader.panel === 'thumbs' }" @click="reader.panel = 'thumbs'">
+        缩略
+      </button>
       <button class="panel-tab" :class="{ active: reader.panel === 'notes' }" @click="reader.panel = 'notes'">
         批注 <em>{{ reader.annotations.length }}</em>
       </button>
@@ -30,6 +33,10 @@
         这份 PDF 没有内嵌目录。<br />
         可以直接用工具栏的页码框跳转，或试试「检索」定位关键词。
       </div>
+    </div>
+
+    <div v-else-if="reader.panel === 'thumbs'" class="panel-body">
+      <PageThumbs />
     </div>
 
     <div v-else-if="reader.panel === 'notes'" class="panel-body">
@@ -114,6 +121,7 @@ import { useUiStore } from '../stores/ui'
 import { formatRelativeTime } from '../api'
 import type { Annotation, AnnotationType, OutlineNode, SearchHit } from '../types'
 import Icon from './Icon.vue'
+import PageThumbs from './PageThumbs.vue'
 
 const reader = useReaderStore()
 const library = useLibraryStore()

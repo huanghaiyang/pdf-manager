@@ -53,6 +53,14 @@
         >
           <Icon name="spread" :size="16" />
         </button>
+        <button
+          class="icon-btn"
+          :class="{ active: ui.focusMode }"
+          title="专注模式 (F)"
+          @click="toggleFocus"
+        >
+          <Icon name="focus" :size="16" />
+        </button>
       </div>
 
       <div class="divider" />
@@ -86,6 +94,14 @@
           <option value="sepia">暖黄</option>
           <option value="night">夜间</option>
         </select>
+        <button
+          class="icon-btn"
+          :class="{ active: ui.helpOpen }"
+          title="快捷键 (?)"
+          @click="ui.helpOpen = true"
+        >
+          <span class="help-glyph">?</span>
+        </button>
         <button
           class="icon-btn"
           :class="{ active: reader.panelOpen && reader.panel === 'search' }"
@@ -140,9 +156,11 @@
           @delete="onDeleteAnnotation"
           @close="creating = null"
         />
+
+        <div v-if="ui.focusMode" class="focus-hint">专注模式 · <kbd>F</kbd> 退出</div>
       </div>
 
-      <ReaderSidePanel v-if="reader.panelOpen" />
+      <ReaderSidePanel v-if="reader.panelOpen && !ui.focusMode" />
     </div>
 
     <div class="reader-status">
@@ -222,10 +240,12 @@ const railStyle = computed(() => {
 
 async function initView() {
   if (view || !reader.pdf || !host.value) return
+  const saved = doc.value?.progress
+  const restoreZoom = library.settings.spread ? 1 : Math.min(4.5, Math.max(0.35, saved?.zoom || 1))
   view = new PdfView(host.value, reader.pdf, {
     gap: library.settings.pageGap,
     paper: library.settings.paper,
-    zoom: 1,
+    zoom: restoreZoom,
     spread: library.settings.spread,
     docKey: doc.value?.path || 'doc',
     callbacks: {
@@ -245,9 +265,11 @@ async function initView() {
       },
       onZoom: (zoom) => {
         reader.zoom = zoom
+        reader.scheduleViewSave()
       },
       onScroll: (ratio) => {
         reader.progressRatio = ratio
+        reader.scheduleViewSave()
       },
       onStatus: (status) => {
         reader.renderCount = status.rendering
@@ -263,7 +285,7 @@ async function initView() {
   const startPage = doc.value?.progress?.page || 1
   reader.pageCount = reader.pdf.numPages
   reader.setPage(startPage)
-  view.jumpToPage(startPage)
+  view.jumpToPage(startPage, saved?.offset || 0)
   pageInput.value = String(reader.page)
 }
 
@@ -341,6 +363,19 @@ function toggleSpread() {
   library.setSetting('spread', !library.settings.spread)
 }
 
+let panelBeforeFocus = true
+
+function toggleFocus() {
+  if (ui.focusMode) {
+    ui.focusMode = false
+    reader.panelOpen = panelBeforeFocus
+    return
+  }
+  panelBeforeFocus = reader.panelOpen
+  reader.panelOpen = false
+  ui.focusMode = true
+}
+
 function setDraw(type: AnnotationType) {
   reader.setDrawStyle(type)
   reader.setMode('draw')
@@ -351,6 +386,14 @@ function onKey(e: KeyboardEvent) {
   if (target && target.closest('input, textarea, select, [contenteditable="true"]')) return
 
   if (e.key === 'Escape') {
+    if (ui.helpOpen) {
+      ui.helpOpen = false
+      return
+    }
+    if (ui.focusMode) {
+      toggleFocus()
+      return
+    }
     if (creating.value) creating.value = null
     else if (reader.selectedId) reader.select(null)
     return
@@ -383,6 +426,10 @@ function onKey(e: KeyboardEvent) {
     case 'd':
     case 'D':
       toggleSpread()
+      break
+    case 'f':
+    case 'F':
+      toggleFocus()
       break
     case 'h':
     case 'H':
@@ -472,9 +519,10 @@ onBeforeUnmount(() => {
 })
 
 async function backToLibrary() {
-  if (doc.value) library.updateProgress(doc.value.id, reader.page, reader.pageCount)
+  reader.persistView()
   await library.flush()
   await reader.close()
+  ui.focusMode = false
   ui.sidebarCollapsed = false
 }
 </script>
@@ -482,6 +530,43 @@ async function backToLibrary() {
 <style scoped>
 .reader-title {
   min-width: 0;
+}
+
+.help-glyph {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.focus-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(12, 15, 21, 0.72);
+  backdrop-filter: blur(8px);
+  color: var(--ink-2);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.focus-hint kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10px;
 }
 @media (max-width: 1500px) {
   .tool-types .mode-btn {

@@ -108,6 +108,7 @@ export class PdfView {
   private dragLast = { x: 0, y: 0 }
   private dragMoved = 0
   private drawState: { page: number; x0: number; y0: number; x1: number; y1: number } | null = null
+  private lastRatio = -1
   private renderCount = 0
   private lastCheck = 0
   private resizeTimer: number | null = null
@@ -351,22 +352,20 @@ export class PdfView {
   private updateVisible(force = false) {
     const top = (this.scrollY - PAD_TOP) / this.zoom - 300
     const bottom = top + this.screenH / this.zoom + 600
-    let loading = 0
     for (const slot of this.slots) {
       const visible = slot.y + slot.baseH > top && slot.y < bottom
-      if (visible && !slot.texture && !slot.rendering) {
-        this.renderPage(slot)
-        loading += 1
+      if (visible && !slot.texture && !slot.rendering && this.renderCount < 3) {
+        void this.renderPage(slot)
       }
       if (slot.texture && slot.renderedZoom && Math.abs(this.zoom / slot.renderedZoom - 1) > 0.32) {
         this.releaseSlot(slot)
-        if (visible) this.renderPage(slot)
+        if (visible && this.renderCount < 3) void this.renderPage(slot)
       }
       if (!force && slot.texture && !visible) {
         if (Math.abs(slot.index - this.currentPage) > 3) this.releaseSlot(slot)
       }
     }
-    this.options.callbacks.onStatus({ rendering: this.renderCount + loading })
+    this.options.callbacks.onStatus({ rendering: this.renderCount })
   }
 
   private async renderPage(slot: PageSlot) {
@@ -542,6 +541,7 @@ export class PdfView {
     const canvas = this.app.canvas
     canvas.addEventListener('wheel', this.onWheel, { passive: false })
     canvas.addEventListener('pointerdown', this.onPointerDown)
+    canvas.addEventListener('dblclick', this.onDblClick)
     window.addEventListener('pointermove', this.onPointerMove)
     window.addEventListener('pointerup', this.onPointerUp)
     canvas.addEventListener('contextmenu', (e) => e.preventDefault())
@@ -551,6 +551,14 @@ export class PdfView {
     })
     this.ro.observe(this.host)
     this.updateCursor()
+  }
+
+  private onDblClick = (e: MouseEvent) => {
+    if (this.mode !== 'pan') return
+    const rect = this.app.canvas.getBoundingClientRect()
+    const x = e.clientX - rect.left
+    const y = e.clientY - rect.top
+    this.setZoom(this.zoom > 1.2 ? 1 : 2, { x, y })
   }
 
   private onWheel = (e: WheelEvent) => {
@@ -784,7 +792,11 @@ export class PdfView {
       this.currentPage = page
       this.emitPage()
     }
-    this.options.callbacks.onScroll(this.maxScroll ? this.scrollY / this.maxScroll : 0)
+    const ratio = this.maxScroll ? this.scrollY / this.maxScroll : 0
+    if (Math.abs(ratio - this.lastRatio) > 0.0005) {
+      this.lastRatio = ratio
+      this.options.callbacks.onScroll(ratio)
+    }
   }
 
   /** 双页模式下，右页归到同排的左页 */
@@ -811,15 +823,26 @@ export class PdfView {
     return this.currentPage
   }
 
-  jumpToPage(page: number, offset = 0) {
+  jumpToPage(page: number, offsetRatio = 0) {
     const slot = this.slots[Math.max(0, Math.min(this.slots.length - 1, page - 1))]
     if (!slot) return
+    const offset = Math.max(0, Math.min(1, offsetRatio)) * slot.baseH
     this.targetScrollY = this.clampScroll((slot.y + offset) * this.zoom)
     this.scrollY = this.targetScrollY
     this.applyTransform()
     this.updateVisible(true)
     this.currentPage = this.rowStartSlot(slot).index
     this.emitPage()
+  }
+
+  /** 当前阅读位置：页码、页内比例、缩放 */
+  getViewProgress() {
+    const slot = this.slots[this.currentPage - 1]
+    const zoom = this.zoom
+    if (!slot) return { page: this.currentPage, offset: 0, zoom }
+    const topBase = (this.scrollY - PAD_TOP) / zoom
+    const offset = Math.max(0, Math.min(1, (topBase - slot.y) / slot.baseH))
+    return { page: this.currentPage, offset, zoom }
   }
 
   scrollToRatio(ratio: number) {
@@ -935,6 +958,11 @@ export class PdfView {
     const anchor = this.viewportAnchor()
     this.screenW = this.host.clientWidth
     this.screenH = this.host.clientHeight
+    if (this.app && this.screenW > 0 && this.screenH > 0) {
+      this.app.renderer.resize(this.screenW, this.screenH)
+      this.app.canvas.style.width = '100%'
+      this.app.canvas.style.height = '100%'
+    }
     this.measureBase()
     this.layout()
     if (anchor) this.restoreAnchor(anchor)

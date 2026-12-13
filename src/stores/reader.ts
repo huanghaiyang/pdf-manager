@@ -22,7 +22,7 @@ export const useReaderStore = defineStore('reader', {
     drawType: 'highlight' as AnnotationType,
     drawColor: '#f2c14e',
     selectedId: null as string | null,
-    panel: 'outline' as 'outline' | 'notes' | 'search',
+    panel: 'outline' as 'outline' | 'thumbs' | 'notes' | 'search',
     panelOpen: true,
     outline: [] as OutlineNode[],
     searchQuery: '',
@@ -33,7 +33,8 @@ export const useReaderStore = defineStore('reader', {
     renderCount: 0,
     progressRatio: 0,
     searchToken: 0,
-    pageSaveTimer: 0 as number
+    pageSaveTimer: 0 as number,
+    viewSaveTimer: 0 as number
   }),
 
   getters: {
@@ -250,7 +251,34 @@ export const useReaderStore = defineStore('reader', {
       if (token === this.searchToken) this.searching = false
     },
 
+    /** 滚动停止后记录页内位置与缩放，重新打开时还原 */
+    scheduleViewSave() {
+      if (!this.view || !this.docId) return
+      if (this.viewSaveTimer) window.clearTimeout(this.viewSaveTimer)
+      this.viewSaveTimer = window.setTimeout(() => {
+        this.viewSaveTimer = 0
+        this.persistView()
+      }, 700)
+    },
+
+    persistView() {
+      const doc = this.doc
+      const view = this.view
+      if (!doc || !view) return
+      if (this.viewSaveTimer) {
+        window.clearTimeout(this.viewSaveTimer)
+        this.viewSaveTimer = 0
+      }
+      const state = view.getViewProgress()
+      useLibraryStore().updateProgress(doc.id, state.page, this.pageCount, {
+        offset: state.offset,
+        zoom: state.zoom
+      })
+      this.page = state.page
+    },
+
     async close() {
+      this.persistView()
       this.searchToken += 1
       this.searching = false
       this.view = null
