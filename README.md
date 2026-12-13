@@ -12,6 +12,8 @@
 
 ![专注模式](docs/focus.png)
 
+![文本选择与 AI 助手](docs/ai.png)
+
 ## 功能
 
 - **文件夹扫描**：调用系统文件夹选择框，或直接粘贴路径（如 `D:\量子力学教材合集`）；递归扫描（默认 6 层），忽略隐藏目录，按一级子目录自动分组
@@ -24,6 +26,8 @@
 - **目录与检索**：读取 PDF 内嵌书签生成目录；逐页提取文字层做全文检索（上限 200 条），点击结果跳页并高亮原文
 - **快捷键盘与帮助**：`?` 打开快捷键总览（阅读 / 批注 / 书库三栏），`/` 直接聚焦书库搜索框
 - **划线批注**：高亮 / 划线 / 重点 / 备注四种形态，拖选文字会**自动吸附到文字行**，多行选区按首行、末行裁切；可直接写笔记，页面显示笔记圆点，右侧栏汇总，点击定位
+- **文本选择与 AI 助手**：浏览模式下直接用鼠标在页面上拖选文字（金色高亮），弹出浮动操作条：解释 / 翻译 / 总结 / 追问；回答在右侧 AI 页签里**流式输出**，可复制或一键存为笔记。按住 `Shift` 拖拽或中键拖拽仍是平移，页面空白处拖拽也还是平移
+- **任意 OpenAI 兼容端点**：OpenAI、DeepSeek、通义千问（DashScope 兼容模式）、Moonshot、本地 Ollama / vLLM 等，只要填 Base URL、模型名与 API Key。Key 只落在本机 `data/ai.json`，接口不会回传完整 Key
 - **纸张模式**：原纸 / 暖黄 / 夜间。色彩映射在页面位图渲染阶段完成，夜间为反色，批注颜色不受影响
 - **本地数据**：`data/library.json` 原子写入 + 防抖保存，断电或刷新不丢书库与笔记
 - **界面**：深 / 浅主题、宋体标题、墨金配色，全键盘可用
@@ -41,7 +45,39 @@
 | `?` | 打开快捷键帮助 |
 | `/` | 聚焦书库搜索框 |
 | `H` / `U` / `E` / `N` | 切到高亮 / 划线 / 重点 / 备注并进入划线模式 |
-| `Esc` | 关闭帮助 / 退出专注 / 关闭批注浮窗 |
+| `Esc` | 关闭帮助 / 退出专注 / 关闭批注浮窗 / 取消文字选区 |
+
+## 大模型接入库选型
+
+按 GitHub 仓库 star 数实测（2026-12-13，GitHub REST API）：
+
+| 仓库 | Star | 定位 |
+| --- | ---: | --- |
+| `ollama/ollama` | 190,048 | Go 写的本地模型运行时，不是 Node 接入 SDK |
+| `huggingface/transformers` | 169,778 | Python 模型框架 |
+| `langchain-ai/langchain` | 150,729 | Python Agent / RAG 框架 |
+| `BerriAI/litellm` | 65,024 | Python 统一代理，可做 OpenAI 协议网关 |
+| `run-llama/llama_index` | 53,243 | Python 数据框架 |
+| **`vercel/ai`（Vercel AI SDK）** | **28,531** | **TypeScript 原生 AI Toolkit** |
+| `langchain-ai/langchainjs` | 18,395 | LangChain 的 JS 版本 |
+| `openai/openai-node` | 11,313 | 官方 OpenAI SDK，仅绑定一家协议 |
+
+结论：前四个是高星项目，但都不是“Node 侧接大模型”的库。本项目是 Vue + TypeScript，选 **Vercel AI SDK**（`ai` + `@ai-sdk/openai`）：
+
+- 原生 TypeScript，`streamText().textStream` 直接拿到增量文本，服务端 SSE 转发只需十几行
+- 通过 `createOpenAI({ baseURL })` 兼容所有 OpenAI 协议端点，换模型只改配置
+- 依赖轻，不需要引入 LangChain 的整套抽象
+
+服务端只负责持 Key 与转发，浏览器永远拿不到 API Key。
+
+### 配置模型
+
+1. 打开任意书，点顶部工具栏的 ✦（或右侧 AI 页签）
+2. 填 Base URL、模型名、API Key，例如：
+   - OpenAI：`https://api.openai.com/v1` + `gpt-4o-mini`
+   - DeepSeek：`https://api.deepseek.com/v1` + `deepseek-chat`
+   - 本地 Ollama：`http://127.0.0.1:11434/v1` + `qwen2.5:7b`（Key 随便填）
+3. 保存后拖选文字 → 解释 / 翻译 / 总结，或在输入框继续追问
 
 ## 快速开始
 
@@ -67,9 +103,10 @@ src/
   pdf/pdfjs.ts          pdf.js 封装（CMap / 标准字体，保证中文 PDF 正常渲染）
   pdf/textLayout.ts     文字行提取、选区吸附、检索矩形
   pdf/thumbnails.ts     封面缩略图（懒加载 + 并发队列）
-  stores/               Pinia：书库、阅读器、UI
-  components/            界面组件（阅读器、缩略图、快捷键帮助等）
+  stores/               Pinia：书库、阅读器、UI、AI 助手
+  components/            界面组件（阅读器、缩略图、AI 面板、快捷键帮助等）
 data/library.json       书库数据：来源目录、文档、进度、批注、设置
+data/ai.json            模型配置（Base URL / 模型 / API Key，已 gitignore）
 data/covers/            封面缓存（按文件路径 + 大小 + 修改时间生成键）
 docs/                   界面截图
 ```
@@ -86,10 +123,15 @@ docs/                   界面截图
 | GET | `/api/cover?path=` | 读取封面缓存，未命中返回 404 |
 | POST | `/api/cover` | 前端渲染封面后回传 JPEG dataURL，落盘缓存 |
 | POST | `/api/reveal` | 在资源管理器中定位文件 |
+| GET | `/api/ai/config` | 读取模型配置（不返回完整 Key，只回传后四位） |
+| POST | `/api/ai/config` | 保存模型配置 `{ baseURL, model, apiKey, clearKey }` |
+| POST | `/api/ai/chat` | 选中文字 + 任务/追问，SSE 流式返回 `{ delta }` |
 
 ## 说明与限制
 
-- **扫描件**：没有文字层的 PDF 无法做文字吸附和全文检索，此时划线会退化为区域批注，编辑器与检索面板都会给出提示
+- **扫描件**：没有文字层的 PDF 无法做文字吸附、文本选择与全文检索，此时划线会退化为区域批注，模型也无法读到原文；会在选区时静默失败，可改用 OCR 后的 PDF
+- **AI 依赖网络**：模型请求由本地服务转发到所填 Base URL，离线时只能用本地 Ollama 之类的端点；回答内容由模型生成，需自行核对
+- **API Key 安全**：Key 以明文存于 `data/ai.json`（已加入 `.gitignore`），接口只回传末四位；不要把该文件提交或分享
 - **WebGL**：阅读画布依赖 PixiJS 的 WebGL 渲染器，浏览器需支持 WebGL2/WebGL
 - **文件夹选择框**只适用于 Windows（PowerShell + System.Windows.Forms）；其他系统可直接粘贴路径
 - 服务只监听 `127.0.0.1`，不对外提供访问；`/api/pdf` 只放行已添加目录下的文件

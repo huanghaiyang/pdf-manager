@@ -9,4 +9,6 @@ dist/
 data/library.json
 data/library.json.broken-*
 data/covers/
+data/ai.json
+data/ai.json.*.tmp
 .e2e2/

@@ -25,6 +25,14 @@ export interface CreateSelection {
   screen: ScreenRect
 }
 
+export interface TextSelection {
+  page: number
+  rect: Rect
+  rects?: Rect[]
+  quote: string
+  screen: ScreenRect
+}
+
 export interface PdfViewOptions {
   gap: number
   paper: PaperMode
@@ -35,6 +43,7 @@ export interface PdfViewOptions {
     onPageChange: (page: number, second?: number) => void
     onCreate: (payload: CreateSelection) => void
     onSelect: (id: string | null, screenRect?: ScreenRect) => void
+    onTextSelect: (payload: TextSelection | null) => void
     onZoom: (zoom: number) => void
     onScroll: (ratio: number) => void
     onStatus: (status: { rendering: number }) => void
@@ -108,6 +117,8 @@ export class PdfView {
   private dragLast = { x: 0, y: 0 }
   private dragMoved = 0
   private drawState: { page: number; x0: number; y0: number; x1: number; y1: number } | null = null
+  private selectState: { page: number; x0: number; y0: number; x1: number; y1: number } | null = null
+  private textSelection: { page: number; rect: Rect; rects?: Rect[] } | null = null
   private lastRatio = -1
   private renderCount = 0
   private lastCheck = 0
@@ -611,10 +622,30 @@ export class PdfView {
     this.dragging = true
     this.app.canvas.setPointerCapture?.(e.pointerId)
 
-    if (e.button === 1 || this.mode === 'pan') {
+    if (e.button === 1 || (this.mode === 'pan' && e.shiftKey)) {
       this.dragMoved = 0
       this.dragStart = stage
       this.updateCursor(true)
+      return
+    }
+
+    if (this.mode === 'pan') {
+      const slot = this.pageAt(base)
+      if (!slot) {
+        this.updateCursor(true)
+        return
+      }
+      this.clearTextSelection()
+      const nx = (base.x - slot.x) / slot.baseW
+      const ny = (base.y - slot.y) / slot.baseH
+      this.selectState = {
+        page: slot.index,
+        x0: Math.max(0, Math.min(1, nx)),
+        y0: Math.max(0, Math.min(1, ny)),
+        x1: Math.max(0, Math.min(1, nx)),
+        y1: Math.max(0, Math.min(1, ny))
+      }
+      this.renderPreview()
       return
     }
 
@@ -640,14 +671,15 @@ export class PdfView {
     this.dragMoved += Math.abs(dx) + Math.abs(dy)
     this.dragLast = stage
 
-    if (this.drawState) {
-      const slot = this.slots[this.drawState.page - 1]
+    if (this.drawState || this.selectState) {
+      const state = this.drawState || this.selectState
+      const slot = this.slots[state!.page - 1]
       if (!slot) return
       const base = this.toBase(stage)
       const nx = Math.max(0, Math.min(1, (base.x - slot.x) / slot.baseW))
       const ny = Math.max(0, Math.min(1, (base.y - slot.y) / slot.baseH))
-      this.drawState.x1 = nx
-      this.drawState.y1 = ny
+      state!.x1 = nx
+      state!.y1 = ny
       this.renderPreview()
       return
     }
@@ -667,6 +699,35 @@ export class PdfView {
     try {
       this.app.canvas.releasePointerCapture?.(e.pointerId)
     } catch {}
+
+    if (this.selectState) {
+      const state = this.selectState
+      this.selectState = null
+      if (this.dragMoved < 5) {
+        this.previewGfx.clear()
+        const base = this.toBase(this.dragStart)
+        const hit = this.hitAnnotation(base)
+        if (hit) {
+          this.options.callbacks.onSelect(hit.annotation.id, this.screenRect(hit.slot, hit.annotation))
+        } else {
+          this.options.callbacks.onSelect(null)
+        }
+        return
+      }
+      const rect: Rect = {
+        x: Math.min(state.x0, state.x1),
+        y: Math.min(state.y0, state.y1),
+        w: Math.abs(state.x1 - state.x0),
+        h: Math.abs(state.y1 - state.y0)
+      }
+      const slot = this.slots[state.page - 1]
+      if (!slot || rect.w * slot.baseW < 6 || rect.h * slot.baseH < 4) {
+        this.previewGfx.clear()
+        return
+      }
+      await this.finishTextSelection(slot, rect)
+      return
+    }
 
     if (this.drawState) {
       const state = this.drawState
@@ -727,8 +788,67 @@ export class PdfView {
     })
   }
 
+  private async finishTextSelection(slot: PageSlot, rect: Rect) {
+    let finalRect = rect
+    let rects: Rect[] | undefined
+    let quote = ''
+    try {
+      if (!slot.page) slot.page = await this.pdf.getPage(slot.index)
+      const lines = await getPageLines(slot.page, `${this.options.docKey}:${slot.index}`)
+      const snapped = snapSelection(lines, rect)
+      if (snapped) {
+        finalRect = snapped.bbox
+        rects = snapped.rects
+        quote = snapped.quote
+      }
+    } catch (err) {
+      console.warn('[pdf-view] 选区取字失败', err)
+    }
+    if (!quote.trim()) {
+      this.previewGfx.clear()
+      this.textSelection = null
+      this.options.callbacks.onTextSelect(null)
+      return
+    }
+    this.textSelection = { page: slot.index, rect: finalRect, rects }
+    this.previewGfx.clear()
+    this.paintTextSelection(slot, finalRect, rects)
+    this.options.callbacks.onTextSelect({
+      page: slot.index,
+      rect: finalRect,
+      rects,
+      quote: quote.trim(),
+      screen: this.screenRect(slot, finalRect)
+    })
+  }
+
+  clearTextSelection(notify = true) {
+    this.selectState = null
+    this.textSelection = null
+    this.previewGfx?.clear()
+    if (notify) this.options.callbacks.onTextSelect(null)
+  }
+
+  screenRectFor(page: number, rect: Rect): ScreenRect | null {
+    const slot = this.slots[page - 1]
+    if (!slot) return null
+    return this.screenRect(slot, rect)
+  }
+
+  private paintTextSelection(slot: PageSlot, rect: Rect, rects?: Rect[]) {
+    const list = rects?.length ? rects : [rect]
+    for (const r of list) {
+      const px = slot.x + r.x * slot.baseW
+      const py = slot.y + r.y * slot.baseH
+      const pw = r.w * slot.baseW
+      const ph = Math.max(2, r.h * slot.baseH)
+      this.previewGfx.rect(px, py, pw, ph).fill({ color: 0xe2b263, alpha: 0.24 })
+      this.previewGfx.rect(px, py, pw, ph).stroke({ color: 0xe2b263, width: 1, alpha: 0.55 })
+    }
+  }
+
   private renderPreview() {
-    const state = this.drawState
+    const state = this.drawState || this.selectState
     this.previewGfx.clear()
     if (!state) return
     const slot = this.slots[state.page - 1]
@@ -737,13 +857,13 @@ export class PdfView {
     const y = Math.min(state.y0, state.y1)
     const w = Math.abs(state.x1 - state.x0)
     const h = Math.abs(state.y1 - state.y0)
-    const color = Number(`0x${this.drawColor.replace('#', '')}`)
+    const color = this.selectState ? 0xe2b263 : Number(`0x${this.drawColor.replace('#', '')}`)
     const px = slot.x + x * slot.baseW
     const py = slot.y + y * slot.baseH
     const pw = w * slot.baseW
     const ph = h * slot.baseH
-    this.previewGfx.rect(px, py, pw, ph).fill({ color, alpha: 0.28 })
-    this.previewGfx.rect(px, py, pw, ph).stroke({ color, width: 1, alpha: 0.9 })
+    this.previewGfx.rect(px, py, pw, ph).fill({ color, alpha: 0.22 })
+    this.previewGfx.rect(px, py, pw, ph).stroke({ color, width: 1, alpha: 0.85 })
   }
 
   private hitAnnotation(base: { x: number; y: number }) {
@@ -885,6 +1005,7 @@ export class PdfView {
   }
 
   setMode(mode: 'pan' | 'draw') {
+    if (mode === 'draw') this.clearTextSelection()
     this.mode = mode
     this.updateCursor()
   }
@@ -950,7 +1071,7 @@ export class PdfView {
     if (!canvas) return
     if (dragging) canvas.style.cursor = 'grabbing'
     else if (this.mode === 'draw') canvas.style.cursor = 'crosshair'
-    else canvas.style.cursor = 'grab'
+    else canvas.style.cursor = 'text'
   }
 
   private handleResize() {

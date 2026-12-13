@@ -22,7 +22,7 @@ export const useReaderStore = defineStore('reader', {
     drawType: 'highlight' as AnnotationType,
     drawColor: '#f2c14e',
     selectedId: null as string | null,
-    panel: 'outline' as 'outline' | 'thumbs' | 'notes' | 'search',
+    panel: 'outline' as 'outline' | 'thumbs' | 'notes' | 'search' | 'ai',
     panelOpen: true,
     outline: [] as OutlineNode[],
     searchQuery: '',

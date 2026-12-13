@@ -23,14 +23,15 @@ export async function getPageLines(page: PDFPageProxy, key: string): Promise<Tex
     if (!raw.transform) continue
     const tx = Util.transform(viewport.transform, raw.transform)
     const fontHeight = Math.hypot(tx[2], tx[3])
-    const xScale = Math.hypot(tx[0], tx[1])
-    const width = raw.width * xScale
+    // item.width 已经是文本空间宽度，只需再乘视口缩放，不能再乘 tx 的横向缩放
+    const width = raw.width * viewport.scale
     if (!width || !fontHeight) continue
+    const x = Math.max(0, Math.min(1, tx[4] / viewport.width))
     items.push({
       rect: {
-        x: tx[4] / viewport.width,
+        x,
         y: (tx[5] - fontHeight) / viewport.height,
-        w: width / viewport.width,
+        w: Math.max(0, Math.min(width / viewport.width, 1 - x)),
         h: (fontHeight * 1.08) / viewport.height
       },
       str: raw.str

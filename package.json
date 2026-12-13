@@ -11,6 +11,8 @@
     "preview": "npm run build && npm start"
   },
   "dependencies": {
+    "@ai-sdk/openai": "^4.0.134",
+    "ai": "^7.1.5",
     "express": "^4.21.2",
     "pdfjs-dist": "^4.10.38",
     "pinia": "^2.3.1",

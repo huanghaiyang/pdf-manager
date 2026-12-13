@@ -13,6 +13,9 @@
       <button class="panel-tab" :class="{ active: reader.panel === 'search' }" @click="reader.panel = 'search'">
         检索
       </button>
+      <button class="panel-tab ai-tab" :class="{ active: reader.panel === 'ai' }" @click="reader.panel = 'ai'">
+        AI
+      </button>
     </div>
 
     <div v-if="reader.panel === 'outline'" class="panel-body">
@@ -73,6 +76,10 @@
       </div>
     </div>
 
+    <div v-else-if="reader.panel === 'ai'" class="panel-body ai-body">
+      <AiPanel />
+    </div>
+
     <div v-else class="panel-body">
       <form class="panel-search" @submit.prevent="runSearch">
         <input v-model="query" placeholder="在全文里搜索…" spellcheck="false" />
@@ -122,6 +129,7 @@ import { formatRelativeTime } from '../api'
 import type { Annotation, AnnotationType, OutlineNode, SearchHit } from '../types'
 import Icon from './Icon.vue'
 import PageThumbs from './PageThumbs.vue'
+import AiPanel from './AiPanel.vue'
 
 const reader = useReaderStore()
 const library = useLibraryStore()

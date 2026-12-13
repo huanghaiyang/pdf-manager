@@ -104,6 +104,14 @@
         </button>
         <button
           class="icon-btn"
+          :class="{ active: reader.panelOpen && reader.panel === 'ai' }"
+          title="AI 阅读助手"
+          @click="openAiPanel"
+        >
+          <Icon name="sparkles" :size="16" />
+        </button>
+        <button
+          class="icon-btn"
           :class="{ active: reader.panelOpen && reader.panel === 'search' }"
           title="全文检索"
           @click="openPanel('search')"
@@ -157,6 +165,14 @@
           @close="creating = null"
         />
 
+        <div v-if="floatVisible && ai.selection" class="text-float" :style="{ left: `${floatPos.left}px`, top: `${floatPos.top}px` }">
+          <span class="text-float-icon"><Icon name="sparkles" :size="14" /></span>
+          <button @click="askFromSelection('explain')">解释</button>
+          <button @click="askFromSelection('translate')">翻译</button>
+          <button @click="askFromSelection('summary')">总结</button>
+          <button class="accent" @click="openAiPanel">追问</button>
+        </div>
+
         <div v-if="ui.focusMode" class="focus-hint">专注模式 · <kbd>F</kbd> 退出</div>
       </div>
 
@@ -183,21 +199,25 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLibraryStore } from '../stores/library'
 import { useReaderStore } from '../stores/reader'
 import { useUiStore } from '../stores/ui'
-import { PdfView, type CreateSelection } from '../pixi/PdfView'
+import { PdfView, type CreateSelection, type TextSelection } from '../pixi/PdfView'
 import type { Annotation, AnnotationType } from '../types'
 import AnnotationEditor from './AnnotationEditor.vue'
 import ReaderSidePanel from './ReaderSidePanel.vue'
 import Icon from './Icon.vue'
+import { useAiStore } from '../stores/ai'
 
 const library = useLibraryStore()
 const reader = useReaderStore()
 const ui = useUiStore()
+const ai = useAiStore()
 
 const host = ref<HTMLElement>()
 const stage = ref<HTMLElement>()
 const railTrack = ref<HTMLElement>()
 const pageInput = ref('1')
 const creating = ref<{ id: string; screen: { x: number; y: number; w: number; h: number } } | null>(null)
+const floatVisible = ref(false)
+const floatPos = ref({ left: 0, top: 0 })
 
 let view: PdfView | null = null
 let railDragging = false
@@ -238,6 +258,56 @@ const railStyle = computed(() => {
   }
 })
 
+function refreshFloat() {
+  const sel = ai.selection
+  if (!sel || !view) {
+    floatVisible.value = false
+    return
+  }
+  const screen = view.screenRectFor(sel.page, sel.rect)
+  if (!screen) {
+    floatVisible.value = false
+    return
+  }
+  const W = host.value?.clientWidth || 900
+  const width = 268
+  const left = Math.max(10, Math.min(W - width - 10, screen.x + screen.w / 2 - width / 2))
+  const above = screen.y - 46
+  const top = above > 8 ? above : screen.y + screen.h + 10
+  floatPos.value = { left, top }
+  floatVisible.value = true
+}
+
+function handleTextSelect(payload: TextSelection | null) {
+  if (!payload) {
+    ai.setSelection(null)
+    floatVisible.value = false
+    return
+  }
+  ai.setSelection({
+    text: payload.quote,
+    page: payload.page,
+    rect: payload.rect,
+    book: doc.value?.name || ''
+  })
+  refreshFloat()
+}
+
+function openAiPanel() {
+  if (ui.focusMode) {
+    ui.focusMode = false
+    reader.panelOpen = true
+  }
+  reader.panel = 'ai'
+  reader.panelOpen = true
+}
+
+function askFromSelection(task: 'explain' | 'translate' | 'summary') {
+  if (!ai.selection) return
+  openAiPanel()
+  ai.ask(task)
+}
+
 async function initView() {
   if (view || !reader.pdf || !host.value) return
   const saved = doc.value?.progress
@@ -254,6 +324,7 @@ async function initView() {
         pageInput.value = String(page)
       },
       onCreate: handleCreate,
+      onTextSelect: handleTextSelect,
       onSelect: (id, rect) => {
         reader.selectedId = id
         view?.setSelected(id)
@@ -266,10 +337,12 @@ async function initView() {
       onZoom: (zoom) => {
         reader.zoom = zoom
         reader.scheduleViewSave()
+        refreshFloat()
       },
       onScroll: (ratio) => {
         reader.progressRatio = ratio
         reader.scheduleViewSave()
+        refreshFloat()
       },
       onStatus: (status) => {
         reader.renderCount = status.rendering
@@ -336,7 +409,7 @@ function syncPageInput() {
   pageInput.value = String(reader.page)
 }
 
-function openPanel(tab: 'outline' | 'notes' | 'search') {
+function openPanel(tab: 'outline' | 'thumbs' | 'notes' | 'search' | 'ai') {
   reader.panel = tab
   reader.panelOpen = true
 }
@@ -392,6 +465,11 @@ function onKey(e: KeyboardEvent) {
     }
     if (ui.focusMode) {
       toggleFocus()
+      return
+    }
+    if (ai.selection) {
+      view?.clearTextSelection()
+      handleTextSelect(null)
       return
     }
     if (creating.value) creating.value = null
@@ -464,6 +542,7 @@ watch(
   () => reader.page,
   (page) => {
     pageInput.value = String(page)
+    refreshFloat()
   }
 )
 
@@ -505,12 +584,16 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('resize', refreshFloat)
+  void ai.loadConfig()
   if (reader.pdf) initView()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('pointermove', onRailMove)
+  window.removeEventListener('resize', refreshFloat)
+  ai.clearSelection()
   if (view) {
     view.destroy()
     view = null
@@ -520,6 +603,7 @@ onBeforeUnmount(() => {
 
 async function backToLibrary() {
   reader.persistView()
+  ai.clearSelection()
   await library.flush()
   await reader.close()
   ui.focusMode = false

@@ -5,6 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
+import { createOpenAI } from '@ai-sdk/openai'
+import { streamText } from 'ai'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -416,6 +418,166 @@ app.post('/api/reveal', async (req, res) => {
   }
   execFile('explorer.exe', [`/select,${normalize(target)}`], () => {})
   res.json({ ok: true })
+})
+
+/* ---------------- AI 助手 ---------------- */
+
+const AI_PATH = path.join(DATA_DIR, 'ai.json')
+const AI_DEFAULT = {
+  baseURL: 'https://api.openai.com/v1',
+  model: 'gpt-4o-mini',
+  apiKey: ''
+}
+let aiState = null
+
+async function loadAi() {
+  if (aiState) return aiState
+  let saved = {}
+  try {
+    saved = JSON.parse(await fsp.readFile(AI_PATH, 'utf8'))
+  } catch {}
+  aiState = {
+    baseURL: saved.baseURL || process.env.AI_BASE_URL || AI_DEFAULT.baseURL,
+    model: saved.model || process.env.AI_MODEL || AI_DEFAULT.model,
+    apiKey: saved.apiKey || process.env.AI_API_KEY || ''
+  }
+  return aiState
+}
+
+function aiView() {
+  const cfg = aiState || AI_DEFAULT
+  const key = cfg.apiKey || ''
+  return {
+    baseURL: cfg.baseURL,
+    model: cfg.model,
+    configured: !!key,
+    keyTail: key ? key.slice(-4) : ''
+  }
+}
+
+async function saveAi(patch) {
+  const next = {
+    baseURL: String(patch.baseURL || '').trim().replace(/\/+$/, '') || AI_DEFAULT.baseURL,
+    model: String(patch.model || '').trim() || AI_DEFAULT.model,
+    apiKey: patch.clearKey ? '' : patch.apiKey ? String(patch.apiKey).trim() : aiState?.apiKey || ''
+  }
+  aiState = next
+  await fsp.mkdir(DATA_DIR, { recursive: true })
+  const tmp = `${AI_PATH}.${process.pid}.tmp`
+  await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
+  await fsp.rename(tmp, AI_PATH)
+}
+
+const AI_TASKS = {
+  explain: '解释选中文字的含义。先用一句话给出结论，再拆解其中的概念、符号或逻辑关系，必要时举一个直观例子。',
+  translate: '把选中文字翻译成中文；如果原文已经是中文，则翻译成英文。只输出译文，保留公式与术语的准确性，不要额外解释。',
+  summary: '用 3-5 条要点总结选中文字，每条一句话，抓住定义、条件和结论；不要复述原文长句。',
+  chat: '回答用户针对选中文字提出的问题。回答要基于原文，必要时指出原文没有交代的前提。'
+}
+
+const AI_BASE_PROMPT =
+  '你是「墨读」PDF 阅读器里的阅读助手。读者正在读一本书，选中了一段文字向你提问。' +
+  '回答使用简体中文，语气克制、准确，优先解释概念而不是泛泛而谈；涉及公式时用行内 LaTeX（$...$）书写。' +
+  '不要编造原文没有的信息；不确定时明确说明。'
+
+app.get('/api/ai/config', async (_req, res) => {
+  await loadAi()
+  res.json(aiView())
+})
+
+app.post('/api/ai/config', async (req, res) => {
+  await loadAi()
+  const body = req.body || {}
+  const baseURL = String(body.baseURL || '').trim()
+  if (baseURL && !/^https?:\/\//i.test(baseURL)) {
+    res.status(400).json({ error: 'Base URL 需要以 http:// 或 https:// 开头' })
+    return
+  }
+  try {
+    await saveAi(body)
+    res.json(aiView())
+  } catch (err) {
+    res.status(500).json({ error: err.message || '保存 AI 配置失败' })
+  }
+})
+
+app.post('/api/ai/chat', async (req, res) => {
+  await loadAi()
+  const cfg = aiState
+  if (!cfg?.apiKey) {
+    res.status(400).json({ error: '还没有配置模型 API Key', code: 'NO_KEY' })
+    return
+  }
+  const body = req.body || {}
+  const task = AI_TASKS[body.task] ? body.task : 'chat'
+  const text = String(body.text || '').slice(0, 20000)
+  const question = String(body.question || '').slice(0, 2000)
+  const book = String(body.book || '').slice(0, 160)
+  const page = Number(body.page) || 0
+  if (!text && !question) {
+    res.status(400).json({ error: '没有可分析的文本' })
+    return
+  }
+
+  const context = [
+    book ? `《${book}》${page ? ` 第 ${page} 页` : ''}` : '',
+    text ? `选中文字：\n"""\n${text}\n"""` : '',
+    question ? `读者的问题：${question}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  const history = Array.isArray(body.history)
+    ? body.history
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .slice(-8)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }))
+    : []
+
+  const controller = new AbortController()
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort()
+  })
+
+  res.status(200)
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no')
+  res.flushHeaders?.()
+
+  const send = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+  send({ type: 'start', model: cfg.model })
+
+  try {
+    const provider = createOpenAI({
+      apiKey: cfg.apiKey,
+      baseURL: cfg.baseURL || AI_DEFAULT.baseURL
+    })
+    const result = streamText({
+      model: provider.chat(cfg.model),
+      system: `${AI_BASE_PROMPT}\n\n当前任务：${AI_TASKS[task]}`,
+      messages: [...history, { role: 'user', content: context }],
+      temperature: task === 'translate' ? 0.2 : 0.4,
+      maxOutputTokens: 1600,
+      abortSignal: controller.signal
+    })
+    let full = ''
+    for await (const delta of result.textStream) {
+      full += delta
+      send({ delta })
+    }
+    send({ type: 'done', text: full })
+  } catch (err) {
+    console.warn('[ai]', err?.name || '', err?.message || err)
+    const message =
+      err?.name === 'AbortError'
+        ? '已停止生成'
+        : err?.message || '模型调用失败，请检查 Base URL、模型名与 API Key'
+    send({ type: 'error', error: message })
+  } finally {
+    res.end()
+  }
 })
 
 /* pdf.js 的 CMap / 标准字体，保证中日韩 PDF 正常渲染 */
